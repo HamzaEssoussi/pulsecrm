@@ -1,0 +1,172 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-config
+  namespace: pulsecrm
+data:
+  POSTGRES_DB: pulsecrm
+  POSTGRES_USER: pulsecrm
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init
+  namespace: pulsecrm
+data:
+  01-create-service-databases.sql: |
+    CREATE DATABASE interaction_db;
+    CREATE DATABASE retention_db;
+    CREATE DATABASE notification_db;
+    CREATE DATABASE analytics_db;
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-config
+  namespace: pulsecrm
+data:
+  CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+  KAFKA_NODE_ID: "1"
+  KAFKA_PROCESS_ROLES: broker,controller
+  KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+  KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+  KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+  KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+  KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+  KAFKA_NUM_PARTITIONS: "3"
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mailhog-config
+  namespace: pulsecrm
+data:
+  MH_SMTP_BIND_ADDR: 0.0.0.0:1025
+  MH_UI_BIND_ADDR: 0.0.0.0:8025
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: customer-service-config
+  namespace: pulsecrm
+data:
+  SERVER_ADDRESS: 0.0.0.0
+  SERVER_PORT: "8080"
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_NAME: pulsecrm
+  DB_USER: pulsecrm
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: interaction-service-config
+  namespace: pulsecrm
+data:
+  SERVER_ADDRESS: 0.0.0.0
+  SERVER_PORT: "8081"
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_NAME: interaction_db
+  DB_USER: pulsecrm
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: retention-service-config
+  namespace: pulsecrm
+data:
+  SERVER_ADDRESS: 0.0.0.0
+  SERVER_PORT: "8083"
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_NAME: retention_db
+  DB_USER: pulsecrm
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  ALERT_THRESHOLD: "80"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: notification-service-config
+  namespace: pulsecrm
+data:
+  SERVER_ADDRESS: 0.0.0.0
+  SERVER_PORT: "8082"
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_NAME: notification_db
+  DB_USER: pulsecrm
+  MAIL_HOST: mailhog
+  MAIL_PORT: "1025"
+  MANAGER_EMAIL: manager@pulsecrm.local
+  MAIL_FROM: notifications@pulsecrm.local
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prediction-service-config
+  namespace: pulsecrm
+data:
+  BIND_HOST: 0.0.0.0
+  PORT: "8000"
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  GROQ_MODEL: openai/gpt-oss-20b
+  GROQ_API_URL: https://api.groq.com/openai/v1/chat/completions
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sentiment-service-config
+  namespace: pulsecrm
+data:
+  BIND_HOST: 0.0.0.0
+  PORT: "8001"
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: analytics-service-config
+  namespace: pulsecrm
+data:
+  BIND_HOST: 0.0.0.0
+  PORT: "8002"
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_NAME: analytics_db
+  DB_USER: pulsecrm
+  ALERT_THRESHOLD: "80"
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: frontend-config
+  namespace: pulsecrm
+data:
+  CUSTOMER_SERVICE_HOST: customer-service
+  CUSTOMER_PORT: "8080"
+  INTERACTION_SERVICE_HOST: interaction-service
+  INTERACTION_PORT: "8081"
+  RETENTION_SERVICE_HOST: retention-service
+  RETENTION_PORT: "8083"
+  NOTIFICATION_SERVICE_HOST: notification-service
+  NOTIFICATION_PORT: "8082"
+  ANALYTICS_SERVICE_HOST: analytics-service
+  ANALYTICS_PORT: "8002"
+  PREDICTION_SERVICE_HOST: prediction-service
+  PREDICTION_PORT: "8000"

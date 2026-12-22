@@ -1,0 +1,12 @@
+{
+  "model_version": "telco-logistic-regression-1.0.0",
+  "dataset": "https://raw.githubusercontent.com/IBM-Labs/telco-customer-churn-on-icp4d/master/data/Telco-Customer-Churn.csv",
+  "dataset_license": "Apache-2.0 (IBM-Labs source repository)",
+  "rows": 7043,
+  "seed": 42,
+  "test_size": 0.2,
+  "accuracy": 0.7189,
+  "precision": 0.482,
+  "recall": 0.7861,
+  "roc_auc": 0.8231
+}

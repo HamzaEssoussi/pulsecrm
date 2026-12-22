@@ -1,0 +1,14 @@
+.env
+target/
+__pycache__/
+.pytest_cache/
+.idea/
+.vscode/
+/k8s/02-secret.yaml
+k8s/02-secret.yaml
+sauvegarde.sql
+target/
+node_modules/
+__pycache__/
+*.pyc
+.venv/

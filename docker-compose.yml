@@ -1,0 +1,288 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    command: ["postgres", "-p", "${POSTGRES_PORT:-5432}"]
+    ports:
+      - "${POSTGRES_BIND_ADDRESS:-127.0.0.1}:${POSTGRES_PUBLISHED_PORT:-5433}:${POSTGRES_PORT:-5432}"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-pulsecrm}
+      POSTGRES_USER: ${POSTGRES_USER:-pulsecrm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGPORT: ${POSTGRES_PORT:-5432}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -p ${POSTGRES_PORT:-5432} -U ${POSTGRES_USER:-pulsecrm} -d ${POSTGRES_DB:-pulsecrm} && for db in interaction_db retention_db notification_db analytics_db; do psql -p ${POSTGRES_PORT:-5432} -U ${POSTGRES_USER:-pulsecrm} -d ${POSTGRES_DB:-pulsecrm} -tAc \"SELECT 1 FROM pg_database WHERE datname = '$$db'\" | grep -q 1 || createdb -p ${POSTGRES_PORT:-5432} -U ${POSTGRES_USER:-pulsecrm} \"$$db\" || exit 1; done && pg_isready -p ${POSTGRES_PORT:-5432} -U ${POSTGRES_USER:-pulsecrm} -d interaction_db"
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  kafka:
+    image: apache/kafka:3.9.0
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:${KAFKA_INTERNAL_PORT:-9092},CONTROLLER://:${KAFKA_CONTROLLER_PORT:-9093},EXTERNAL://:${KAFKA_EXTERNAL_PORT:-9094}
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://${KAFKA_INTERNAL_HOST:-kafka}:${KAFKA_INTERNAL_PORT:-9092},EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:${KAFKA_EXTERNAL_PORT:-9094}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@${KAFKA_INTERNAL_HOST:-kafka}:${KAFKA_CONTROLLER_PORT:-9093}
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+    ports:
+      - "${KAFKA_BIND_ADDRESS:-127.0.0.1}:${KAFKA_EXTERNAL_PUBLISHED_PORT:-9094}:${KAFKA_EXTERNAL_PORT:-9094}"
+    volumes:
+      - kafkadata:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:${KAFKA_INTERNAL_PORT:-9092} --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        for topic in customer-events interaction-events prediction-events retention-events; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server ${KAFKA_INTERNAL_HOST:-kafka}:${KAFKA_INTERNAL_PORT:-9092} --create --if-not-exists --topic "$$topic" --partitions 3 --replication-factor 1
+        done
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    environment:
+      SERVER_PORT: ${KAFKA_UI_PORT:-8080}
+      DYNAMIC_CONFIG_ENABLED: "false"
+      KAFKA_CLUSTERS_0_NAME: pulsecrm
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-${KAFKA_INTERNAL_HOST:-kafka}:${KAFKA_INTERNAL_PORT:-9092}}
+    ports:
+      - "${KAFKA_UI_BIND_ADDRESS:-127.0.0.1}:${KAFKA_UI_PUBLISHED_PORT:-8090}:${KAFKA_UI_PORT:-8080}"
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  prediction-service:
+    build: ./prediction-service
+    environment:
+      BIND_HOST: ${SERVICE_BIND_HOST:-0.0.0.0}
+      PORT: ${PREDICTION_PORT:-8000}
+      DB_HOST: ${POSTGRES_HOST:-postgres}
+      DB_PORT: ${POSTGRES_PORT:-5432}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-${KAFKA_INTERNAL_HOST:-kafka}:${KAFKA_INTERNAL_PORT:-9092}}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-20b}
+      GROQ_API_URL: ${GROQ_API_URL:-https://api.groq.com/openai/v1/chat/completions}
+    ports:
+      - "${PREDICTION_PUBLISHED_PORT:-8000}:${PREDICTION_PORT:-8000}"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('PORT', '8000') + '/ready')"]
+      interval: 5s
+      timeout: 6s
+      retries: 10
+    stop_grace_period: 30s
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+
+  sentiment-service:
+    build: ./sentiment-service
+    environment:
+      BIND_HOST: ${SERVICE_BIND_HOST:-0.0.0.0}
+      PORT: ${SENTIMENT_PORT:-8001}
+      DB_HOST: ${POSTGRES_HOST:-postgres}
+      DB_PORT: ${POSTGRES_PORT:-5432}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-${KAFKA_INTERNAL_HOST:-kafka}:${KAFKA_INTERNAL_PORT:-9092}}
+    ports:
+      - "${SENTIMENT_PUBLISHED_PORT:-8001}:${SENTIMENT_PORT:-8001}"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('PORT', '8001') + '/ready')"]
+      interval: 5s
+      timeout: 6s
+      retries: 10
+    stop_grace_period: 30s
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+
+  analytics-service:
+    build: ./analytics-service
+    environment:
+      BIND_HOST: ${SERVICE_BIND_HOST:-0.0.0.0}
+      PORT: ${ANALYTICS_PORT:-8002}
+      DB_HOST: ${POSTGRES_HOST:-postgres}
+      DB_PORT: ${POSTGRES_PORT:-5432}
+      DB_NAME: analytics_db
+      DB_USER: ${POSTGRES_USER:-pulsecrm}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      ALERT_THRESHOLD: ${ALERT_THRESHOLD:-80}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-${KAFKA_INTERNAL_HOST:-kafka}:${KAFKA_INTERNAL_PORT:-9092}}
+    ports:
+      - "${ANALYTICS_PUBLISHED_PORT:-8002}:${ANALYTICS_PORT:-8002}"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('PORT', '8002') + '/ready')"]
+      interval: 5s
+      timeout: 6s
+      retries: 10
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    environment:
+      MH_SMTP_BIND_ADDR: ${MAIL_BIND_HOST:-0.0.0.0}:${MAIL_PORT:-1025}
+      MH_UI_BIND_ADDR: ${MAIL_BIND_HOST:-0.0.0.0}:${MAIL_UI_PORT:-8025}
+    ports:
+      - "${MAIL_PUBLISHED_PORT:-1025}:${MAIL_PORT:-1025}"
+      - "${MAIL_UI_PUBLISHED_PORT:-8025}:${MAIL_UI_PORT:-8025}"
+
+  notification-service:
+    build: ./notification-service
+    environment:
+      SERVER_ADDRESS: ${SERVICE_BIND_HOST:-0.0.0.0}
+      SERVER_PORT: ${NOTIFICATION_PORT:-8082}
+      DB_HOST: ${POSTGRES_HOST:-postgres}
+      DB_PORT: ${POSTGRES_PORT:-5432}
+      DB_NAME: notification_db
+      DB_USER: ${POSTGRES_USER:-pulsecrm}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      MAIL_HOST: ${MAIL_HOST:-mailhog}
+      MAIL_PORT: ${MAIL_PORT:-1025}
+      MANAGER_EMAIL: ${MANAGER_EMAIL:-manager@pulsecrm.local}
+      MAIL_FROM: ${MAIL_FROM:-notifications@pulsecrm.local}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-${KAFKA_INTERNAL_HOST:-kafka}:${KAFKA_INTERNAL_PORT:-9092}}
+    ports:
+      - "${NOTIFICATION_PUBLISHED_PORT:-8082}:${NOTIFICATION_PORT:-8082}"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/$${SERVER_PORT:-8082}; printf \"GET /ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3; IFS= read -r status <&3; [[ \"$$status\" == *\" 200 \"* ]]'"]
+      interval: 5s
+      timeout: 6s
+      retries: 20
+      start_period: 30s
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailhog:
+        condition: service_started
+      kafka-init:
+        condition: service_completed_successfully
+
+  retention-service:
+    build: ./retention-service
+    environment:
+      SERVER_ADDRESS: ${SERVICE_BIND_HOST:-0.0.0.0}
+      SERVER_PORT: ${RETENTION_PORT:-8083}
+      DB_HOST: ${POSTGRES_HOST:-postgres}
+      DB_PORT: ${POSTGRES_PORT:-5432}
+      DB_NAME: retention_db
+      DB_USER: ${POSTGRES_USER:-pulsecrm}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      ALERT_THRESHOLD: ${ALERT_THRESHOLD:-80}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-${KAFKA_INTERNAL_HOST:-kafka}:${KAFKA_INTERNAL_PORT:-9092}}
+    ports:
+      - "${RETENTION_PUBLISHED_PORT:-8083}:${RETENTION_PORT:-8083}"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/$${SERVER_PORT:-8083}; printf \"GET /ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3; IFS= read -r status <&3; [[ \"$$status\" == *\" 200 \"* ]]'"]
+      interval: 5s
+      timeout: 6s
+      retries: 20
+      start_period: 30s
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+
+  interaction-service:
+    build: ./interaction-service
+    environment:
+      SERVER_ADDRESS: ${SERVICE_BIND_HOST:-0.0.0.0}
+      SERVER_PORT: ${INTERACTION_PORT:-8081}
+      DB_HOST: ${POSTGRES_HOST:-postgres}
+      DB_PORT: ${POSTGRES_PORT:-5432}
+      DB_NAME: interaction_db
+      DB_USER: ${POSTGRES_USER:-pulsecrm}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-${KAFKA_INTERNAL_HOST:-kafka}:${KAFKA_INTERNAL_PORT:-9092}}
+    ports:
+      - "${INTERACTION_PUBLISHED_PORT:-8081}:${INTERACTION_PORT:-8081}"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/$${SERVER_PORT:-8081}; printf \"GET /ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3; IFS= read -r status <&3; [[ \"$$status\" == *\" 200 \"* ]]'"]
+      interval: 5s
+      timeout: 6s
+      retries: 20
+      start_period: 30s
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+
+  customer-service:
+    build: ./customer-service
+    environment:
+      SERVER_ADDRESS: ${SERVICE_BIND_HOST:-0.0.0.0}
+      SERVER_PORT: ${CUSTOMER_PORT:-8080}
+      DB_HOST: ${POSTGRES_HOST:-postgres}
+      DB_PORT: ${POSTGRES_PORT:-5432}
+      DB_NAME: ${POSTGRES_DB:-pulsecrm}
+      DB_USER: ${POSTGRES_USER:-pulsecrm}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-${KAFKA_INTERNAL_HOST:-kafka}:${KAFKA_INTERNAL_PORT:-9092}}
+    ports:
+      - "${CUSTOMER_PUBLISHED_PORT:-8080}:${CUSTOMER_PORT:-8080}"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/$${SERVER_PORT:-8080}; printf \"GET /ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3; IFS= read -r status <&3; [[ \"$$status\" == *\" 200 \"* ]]'"]
+      interval: 5s
+      timeout: 6s
+      retries: 20
+      start_period: 30s
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+
+  frontend:
+    build: ./frontend
+    environment:
+      CUSTOMER_SERVICE_HOST: ${CUSTOMER_SERVICE_HOST:-customer-service}
+      CUSTOMER_PORT: ${CUSTOMER_PORT:-8080}
+      INTERACTION_SERVICE_HOST: ${INTERACTION_SERVICE_HOST:-interaction-service}
+      INTERACTION_PORT: ${INTERACTION_PORT:-8081}
+      RETENTION_SERVICE_HOST: ${RETENTION_SERVICE_HOST:-retention-service}
+      RETENTION_PORT: ${RETENTION_PORT:-8083}
+      NOTIFICATION_SERVICE_HOST: ${NOTIFICATION_SERVICE_HOST:-notification-service}
+      NOTIFICATION_PORT: ${NOTIFICATION_PORT:-8082}
+      ANALYTICS_SERVICE_HOST: ${ANALYTICS_SERVICE_HOST:-analytics-service}
+      ANALYTICS_PORT: ${ANALYTICS_PORT:-8002}
+      PREDICTION_SERVICE_HOST: ${PREDICTION_SERVICE_HOST:-prediction-service}
+      PREDICTION_PORT: ${PREDICTION_PORT:-8000}
+    ports:
+      - "${FRONTEND_PUBLISHED_PORT:-3000}:80"
+    depends_on:
+      - customer-service
+
+volumes:
+  pgdata:
+  kafkadata:
