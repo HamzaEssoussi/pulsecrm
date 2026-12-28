@@ -162,26 +162,33 @@ Pendant ce temps : Docker et Kubernetes hébergent les services, Istio contrôle
 | Retention + Notification | Tâches à seuil, transitions, stratégies et emails de développement |
 | Analytics | Read model et endpoints de statistiques |
 | PostgreSQL | Cinq bases isolées pour les services persistants |
-| Docker Compose | Services applicatifs, PostgreSQL, Kafka KRaft, Kafka UI et MailHog |
+| Docker Compose | Services applicatifs, PostgreSQL, Redis, Kafka KRaft, Kafka UI et MailHog |
 | Étapes 1 à 7 | **Implémentées** |
 | Étape 8 — Kafka et Kafka UI | **Implémentée** |
-| Étapes 9 à 20 | **À faire** |
+| Étape 9 — RabbitMQ | **À faire** |
+| Étape 10 — Cache Redis | **Implémentée** |
+| Étape 11 — Dapr | **À faire** |
+| Étape 12 — Authentification Keycloak | **Implémentée** |
+| Étapes 13 à 20 | **À faire** |
 
-**Architecture actuelle (étapes 1 à 8)**
+**Architecture actuelle (étapes 1 à 8, 10 et 12)**
 
 ```
-Navigateur ──► frontend ──► Customer (:8080) ──► PostgreSQL (pulsecrm)
+Navigateur ──OIDC/PKCE──► Keycloak (:8180)
+Navigateur ──JWT──► frontend/nginx (:3000) ──► APIs Spring protégées
+                                       └──────► Customer (:8080) ──► PostgreSQL (pulsecrm)
                    ├──────► Interaction (:8081) ──► PostgreSQL (interaction_db)
                    └──────► Retention (:8083) ──► PostgreSQL (retention_db)
 Interaction ──Kafka: COMPLAINT_CREATED──► Customer ──Kafka──► Sentiment ──Kafka──► Prediction
 Prediction ──Kafka: CHURN_SCORE_UPDATED──► Customer + Retention
+Customer ──cache-aside──► Redis (:6379 interne, profils et scores)
 Retention ──Kafka: HIGH_CHURN_RISK_DETECTED──► Notification ──SMTP──► MailHog (:1025 / UI :8025)
 Customer + Interaction + Prediction + Retention ──Kafka──► Analytics (:8002) ──► PostgreSQL (analytics_db)
 Retention ──Kafka──► Interaction (projection pour la frise client)
 Notification ──► PostgreSQL (notification_db)
 ```
 
-Les cinq bases sont indépendantes ; les services partagent seulement des identifiants métier (`customerId`, `taskId`). Le dashboard conserve les API REST ; les échanges métier passent par Kafka. RabbitMQ, Redis, Kubernetes et l'authentification restent à réaliser.
+Les cinq bases sont indépendantes ; les services partagent seulement des identifiants métier (`customerId`, `taskId`). Les routes `/api/me/**` appliquent le périmètre CLIENT, les routes `/api/admin/**` requièrent ADMIN ; les APIs Python ne sont pas exposées par nginx. Customer met en cache profil et score dans Redis (TTL 300 s par défaut), sans exposer son port. Le dashboard conserve les API REST ; les échanges métier passent par Kafka. RabbitMQ, Dapr et Kubernetes restent à réaliser.
 
 ## 9. Feuille de route détaillée (20 étapes)
 
@@ -293,14 +300,15 @@ Chaque étape indique l'**objectif**, les **tâches**, le **livrable** et la **v
 - **Validation :** si le Notification Service est arrêté puis redémarré, les alertes en attente sont bien livrées, une seule fois.
 
 #### Étape 10 — Ajouter Redis
+- **État :** ✅ Implémentée — cache-aside du profil et du score dans `customer-service`.
 - **Objectif :** accélérer les lectures fréquentes.
 - **Tâches :**
   - ajouter Redis au `docker-compose.yml` ;
-  - mettre en cache le score récent et le profil de chaque client (clé `score:{id}`, durée de vie de 5 minutes, par exemple) ;
-  - invalider le cache à la réception de `ChurnScoreUpdated` ;
+  - mettre en cache le score et sentiment (`score:{customerId}`) et le profil (`profile:{customerId}`), TTL par défaut 300 secondes ;
+  - invalider le score après `CHURN_SCORE_UPDATED` et le profil après sa modification ;
   - utiliser le cache dans les lectures du dashboard.
 - **Livrable :** lectures servies depuis Redis.
-- **Validation :** la deuxième lecture d'un score ne touche pas PostgreSQL (visible dans les logs).
+- **Validation :** la deuxième lecture produit un cache HIT ; les données mises à jour produisent un MISS ; Redis indisponible laisse l'API opérationnelle.
 
 #### Étape 11 — Ajouter Dapr (Pub/Sub)
 - **Objectif :** découpler les services des brokers.
@@ -317,10 +325,11 @@ Chaque étape indique l'**objectif**, les **tâches**, le **livrable** et la **v
 ### Phase 3 — Sécurité et accès
 
 #### Étape 12 — Ajouter l'authentification avec Keycloak
+- **État :** ✅ Faite — seuls les rôles `CLIENT` et `ADMIN` sont utilisés.
 - **Objectif :** protéger l'application et gérer les rôles.
 - **Tâches :**
   - ajouter Keycloak et créer le realm `pulsecrm` ;
-  - créer les rôles : `AGENT` (commercial), `MANAGER` (responsable), `ADMIN` ;
+  - créer les rôles `CLIENT` et `ADMIN` ;
   - connecter le dashboard (flux OIDC) ;
   - configurer chaque service comme *resource server* qui valide le JWT ;
   - restreindre les droits (un commercial ne voit que ses clients, seul le responsable voit les statistiques globales).
@@ -438,13 +447,14 @@ Chaque étape indique l'**objectif**, les **tâches**, le **livrable** et la **v
 | 5. Observabilité | 17 à 18 | Prometheus, Grafana |
 | 6. Finalisation | 19 à 20 | Dashboard complet, documentation |
 
-## 10. Installation et démarrage (étapes 1 à 8)
+## 10. Installation et démarrage (étapes 1 à 8, 10 et 12)
 
-Compose démarre le frontend, les sept services métier, PostgreSQL, Kafka en mode KRaft, Kafka UI et MailHog. PostgreSQL héberge cinq bases indépendantes : `pulsecrm`, `interaction_db`, `retention_db`, `notification_db` et `analytics_db`.
+Compose démarre le frontend, Keycloak, Redis, les sept services métier, PostgreSQL, Kafka en mode KRaft, Kafka UI et MailHog. PostgreSQL héberge cinq bases indépendantes : `pulsecrm`, `interaction_db`, `retention_db`, `notification_db` et `analytics_db`.
 
 | Service | Technologie | Port | Rôle |
 |---|---|---|---|
-| `frontend` | HTML/JS + nginx | 3000 | Dashboard CRM |
+| `frontend` | HTML/JS + nginx | 3000 | Dashboards CLIENT/ADMIN |
+| `keycloak` | Keycloak 26.0 | 8180 | OIDC, realm `pulsecrm` et JWT |
 | `customer-service` | Spring Boot 3 / Java 21 | 8080 | Clients et scores |
 | `interaction-service` | Spring Boot 3 / Java 21 | 8081 | Interactions et frise client |
 | `retention-service` | Spring Boot 3 / Java 21 | 8083 | Tâches de fidélisation |
@@ -452,6 +462,7 @@ Compose démarre le frontend, les sept services métier, PostgreSQL, Kafka en mo
 | `prediction-service` | Python 3.12 / FastAPI + Groq | 8000 | Score, catégorie et recommandation |
 | `sentiment-service` | Python 3.12 / FastAPI | 8001 | Sentiment des textes |
 | `analytics-service` | Python 3.12 / FastAPI | 8002 | Statistiques et read model |
+| `redis` | Redis 7 | 6379 (interne, non publié) | Cache profils et scores |
 | `postgres` | PostgreSQL 16 | 5432 | Cinq bases dédiées |
 | `mailhog` | MailHog | 8025 (UI) | Emails de développement |
 | `kafka` | Kafka KRaft | 9094 (hôte) | Événements métier |
@@ -476,7 +487,7 @@ docker compose version
 cd pulsecrm
 
 # 2. (Optionnel) personnaliser la configuration
-cp .env.example .env        # définir GROQ_API_KEY pour activer les prédictions
+cp .env.example .env        # définir POSTGRES_PASSWORD, REDIS_PASSWORD et GROQ_API_KEY
 
 # 3. Construire et démarrer tous les services en arrière-plan
 docker compose up --build -d
@@ -486,6 +497,7 @@ docker compose ps
 Le premier démarrage compile les services Java et peut prendre quelques minutes. Ouvrir :
 
 - **Dashboard : http://localhost:3000**
+- **Keycloak : http://localhost:8180**
 - **MailHog : http://localhost:8025**
 - **Kafka UI : http://localhost:8090** (cluster `pulsecrm`; topics `customer-events`, `interaction-events`, `prediction-events`, `retention-events`)
 - API clients : http://localhost:8080/api/customers

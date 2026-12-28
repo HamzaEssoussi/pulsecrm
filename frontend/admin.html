@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PulseCRM — Administration</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body hidden data-role="admin">
+<header class="top"><b>PulseCRM · Administration</b><span class="sp"></span><button id="logout">Déconnexion</button></header>
+<div class="app">
+<nav class="side"><a class="on" data-p="dash">Tableau de bord</a><a data-p="clients">Clients</a><a data-p="complaints">Réclamations</a><a data-p="notifs">Notifications</a><a data-p="model">Modèle</a></nav>
+<main>
+<section id="dash" class="pane on">
+<div class="grid"><div class="card kpi"><b id="k1">0</b>Clients</div><div class="card kpi"><b id="k2">0</b>Réclamations</div><div class="card kpi"><b id="k3">0</b>À traiter</div><div class="card kpi"><b id="k4">0</b>Risque élevé</div></div>
+<div class="grid"><div class="card"><h3>Niveaux de risque</h3><div id="g-risk"></div></div><div class="card"><h3>Sentiments</h3><div id="g-sent"></div></div><div class="card"><h3>Réclamations par statut</h3><div id="g-stat"></div></div></div>
+<div class="grid"><div class="card"><h3>Réclamations par jour</h3><div id="g-day"></div></div><div class="card"><h3>Scores de churn (plus élevés)</h3><div id="g-score"></div></div></div>
+</section>
+<section id="clients" class="pane"><div class="card" style="overflow:auto"><table><thead><tr><th>ID</th><th>Client</th><th>Offre</th><th>Score</th><th>Risque</th><th>Sentiment</th><th></th></tr></thead><tbody id="rows"></tbody></table><pre id="detail"></pre></div></section>
+<section id="complaints" class="pane"><div class="card" style="overflow:auto"><table><thead><tr><th>Client</th><th>Texte</th><th>Date</th><th>Statut</th><th></th></tr></thead><tbody id="crows"></tbody></table></div></section>
+<section id="notifs" class="pane"><div class="grid"><div class="card"><h3>Envoyer à un client</h3><form id="send">Client<select name="customerId" required></select>Type<select name="type"><option>NOTIFICATION</option><option>RECOMMANDATION</option></select>Titre<input name="title" required>Message<textarea name="message" rows="3" required></textarea><button>Envoyer</button></form></div><div class="card"><h3>Historique</h3><div id="nlist"></div></div></div></section>
+<section id="model" class="pane"><div class="card"><h3>Modèles utilisés</h3><pre id="mcontent"></pre></div></section>
+</main></div>
+<footer class="bot"><span id="msg">Prêt</span><span>Espace administrateur</span></footer>
+<script type="module" src="/auth.js"></script>
+<script type="module">
+import { esc, nav, msg, donut, line, bars } from "/ui.js";
+const api = (...a) => window.pulseAuth.api(...a), $ = s => document.querySelector(s);
+async function load() {
+  const [cu, co, no, st, mo] = await Promise.all([api("/api/admin/customers"), api("/api/admin/complaints"), api("/api/admin/notifications"), api("/api/admin/stats"), api("/api/admin/model-info")]);
+  const cs = st.complaintsByStatus || {}, rk = st.riskDistribution || {};
+  $("#k1").textContent = st.totalCustomers; $("#k2").textContent = co.length; $("#k3").textContent = (cs.NOUVELLE || 0) + (cs.EN_COURS || 0); $("#k4").textContent = rk.HIGH || 0;
+  donut($("#g-risk"), rk); donut($("#g-sent"), st.sentiments); donut($("#g-stat"), cs);
+  const days = {}; co.forEach(c => { const d = String(c.createdAt).slice(0, 10); days[d] = (days[d] || 0) + 1; });
+  line($("#g-day"), Object.keys(days).sort().map(d => ({ x: d, y: days[d] })));
+  bars($("#g-score"), cu.filter(c => c.churnScore != null).sort((a, b) => b.churnScore - a.churnScore).slice(0, 8).map(c => ({ label: c.name, value: c.churnScore })));
+  $("#rows").innerHTML = cu.map(c => `<tr><td>${c.id}</td><td>${esc(c.name)}<br><small>${esc(c.email)} · ${esc(c.phone)}</small></td><td>${esc(c.plan)}</td><td>${c.churnScore ?? "—"}</td><td><span class="badge">${esc(c.riskLevel)}</span></td><td>${esc(c.sentimentLabel)}</td><td><button data-id="${c.id}" class="d">Détails</button></td></tr>`).join("");
+  document.querySelectorAll(".d").forEach(b => b.onclick = async () => { const c = cu.find(i => i.id === Number(b.dataset.id)); try { $("#detail").textContent = JSON.stringify({ ...c, ...await api(`/api/admin/customers/${c.id}/score`) }, null, 2); } catch (e) { msg(e.message); } });
+  $("#send [name=customerId]").innerHTML = cu.map(c => `<option value="${c.id}">${esc(c.name)} (#${c.id})</option>`).join("");
+  $("#crows").innerHTML = co.map(c => { const u = cu.find(i => i.id === c.customerId); return `<tr><td>${esc(u?.name || "#" + c.customerId)}<br><small>${esc(u?.sentimentLabel || "—")}</small></td><td>${esc(c.text)}</td><td>${new Date(c.createdAt).toLocaleString("fr-FR")}</td><td><select id="s${c.id}">${["NOUVELLE", "EN_COURS", "RESOLUE", "REJETEE"].map(s => `<option ${s === c.status ? "selected" : ""}>${s}</option>`).join("")}</select></td><td><button class="sv" data-id="${c.id}">OK</button></td></tr>`; }).join("") || "<tr><td>Aucune réclamation.</td></tr>";
+  document.querySelectorAll(".sv").forEach(b => b.onclick = async () => { try { await api(`/api/admin/complaints/${b.dataset.id}/status`, { method: "PUT", body: JSON.stringify({ status: $("#s" + b.dataset.id).value }) }); msg("Statut mis à jour."); await load(); } catch (e) { msg(e.message); } });
+  $("#nlist").innerHTML = no.map(n => `<div class="row"><b>${esc(n.type)} · ${esc(n.subject)}</b> <small>client #${n.customerId}</small><p>${esc(n.body)}</p></div>`).join("") || "<p>Aucune notification.</p>";
+  $("#mcontent").textContent = JSON.stringify(mo, null, 2);
+}
+nav();
+$("#logout").onclick = () => window.pulseAuth.logout();
+$("#send").onsubmit = async e => { e.preventDefault(); const f = new FormData(e.currentTarget);
+  try { await api("/api/admin/notifications", { method: "POST", body: JSON.stringify({ customerId: Number(f.get("customerId")), type: f.get("type"), title: f.get("title"), message: f.get("message") }) }); e.currentTarget.reset(); msg("Notification envoyée."); await load(); } catch (x) { msg(x.message); } };
+window.pulseAuth.ready.then(ok => ok && load()).catch(x => msg(x.message));
+</script>
+</body>
+</html>

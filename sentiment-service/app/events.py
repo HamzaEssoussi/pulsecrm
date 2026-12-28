@@ -1,12 +1,15 @@
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Protocol
 from uuid import NAMESPACE_URL, uuid5
 
-from .kafka import EventProducer
 from .model import analyze_sentiment
 
 
-def handle_customer_event(event: dict[str, Any], producer: EventProducer) -> None:
+class EventPublisher(Protocol):
+    def publish(self, topic: str, key: str, event: dict[str, Any]) -> None: ...
+
+
+def handle_customer_event(event: dict[str, Any], producer: EventPublisher) -> None:
     if event.get("type") != "PREDICTION_REQUESTED":
         return
 

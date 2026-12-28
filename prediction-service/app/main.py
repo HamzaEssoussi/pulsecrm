@@ -106,6 +106,7 @@ def ready() -> JSONResponse:
 
 
 @app.get("/model/info")
+@app.get("/model-info")
 def model_info() -> dict[str, object]:
     return {
         "provider": "Groq",

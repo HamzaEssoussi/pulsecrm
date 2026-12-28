@@ -38,6 +38,22 @@ public class RetentionTaskController {
                 request.agentEmail(), request.score(), request.message(), request.strategy()));
     }
 
+    @PostMapping("/admin/tasks")
+    @ResponseStatus(HttpStatus.CREATED)
+    public RetentionTask createAdmin(@Valid @RequestBody CreateTaskRequest request) {
+        return create(request);
+    }
+
+    @GetMapping("/admin/tasks")
+    public List<RetentionTask> listAdmin(@RequestParam(required = false) TaskStatus status) {
+        return service.list(status);
+    }
+
+    @PatchMapping("/admin/tasks/{id}")
+    public RetentionTask updateAdmin(@PathVariable Long id, @Valid @RequestBody TaskStatusRequest request) {
+        return update(id, request);
+    }
+
     @GetMapping("/tasks")
     public List<RetentionTask> list(@RequestParam(required = false) TaskStatus status) {
         return service.list(status);

@@ -1,44 +1,21 @@
 import os
 import socket
-from contextlib import asynccontextmanager
+from ipaddress import ip_address
+from typing import Any
+from urllib.error import URLError
+from urllib.request import urlopen
 
-from confluent_kafka import KafkaException
-from confluent_kafka.admin import AdminClient
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .events import handle_customer_event
-from .kafka import EventConsumer, EventProducer
+from .dapr import DaprPublisher
 from .model import analyze_sentiment
 
 
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    bootstrap_servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS")
-    producer = None
-    consumer = None
-    try:
-        if bootstrap_servers:
-            producer = EventProducer(bootstrap_servers)
-            consumer = EventConsumer(
-                bootstrap_servers,
-                "customer-events",
-                "sentiment-service",
-                lambda event: handle_customer_event(event, producer),
-            )
-            consumer.start()
-        yield
-    finally:
-        try:
-            if consumer is not None:
-                consumer.stop()
-        finally:
-            if producer is not None:
-                producer.close()
-
-
-app = FastAPI(title="PulseCRM Sentiment Service", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="PulseCRM Sentiment Service", version="0.1.0")
+publisher = DaprPublisher()
 
 
 class SentimentRequest(BaseModel):
@@ -61,26 +38,55 @@ def _postgres_ready() -> bool:
         return False
 
 
-def _kafka_ready() -> bool:
+def _dapr_ready() -> bool:
     try:
-        AdminClient({
-            "bootstrap.servers": os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
-            "socket.timeout.ms": 2000,
-        }).list_topics(timeout=2)
-    except KafkaException:
+        with urlopen(
+            f"http://127.0.0.1:{os.getenv('DAPR_HTTP_PORT', '3500')}/v1.0/healthz",
+            timeout=2,
+        ) as response:
+            return response.status in (200, 204)
+    except (OSError, URLError):
         return False
-    return True
 
 
 @app.get("/ready")
 def ready() -> JSONResponse:
     checks = {
         "postgres": "UP" if _postgres_ready() else "DOWN",
-        "kafka": "UP" if _kafka_ready() else "DOWN",
+        "dapr": "UP" if _dapr_ready() else "DOWN",
     }
     if "DOWN" in checks.values():
         return JSONResponse(status_code=503, content={"status": "DOWN", "checks": checks})
     return JSONResponse(content={"status": "UP", "checks": checks})
+
+
+def _require_dapr_loopback(request: Request) -> None:
+    client = request.client
+    if client is None:
+        raise HTTPException(status_code=404)
+    try:
+        is_loopback = ip_address(client.host).is_loopback
+    except ValueError:
+        is_loopback = False
+    if not is_loopback:
+        raise HTTPException(status_code=404)
+
+
+@app.get("/dapr/subscribe")
+def dapr_subscriptions(request: Request) -> list[dict[str, str]]:
+    _require_dapr_loopback(request)
+    return [{
+        "pubsubname": "pubsub",
+        "topic": "customer-events",
+        "route": "/dapr/customer-events",
+    }]
+
+
+@app.post("/dapr/customer-events")
+def receive_customer_event(event: dict[str, Any], request: Request) -> dict[str, str]:
+    _require_dapr_loopback(request)
+    handle_customer_event(event, publisher)
+    return {"status": "SUCCESS"}
 
 
 @app.post("/sentiment")

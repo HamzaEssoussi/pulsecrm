@@ -1,0 +1,18 @@
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: pubsub
+spec:
+  type: pubsub.kafka
+  version: v1
+  metadata:
+    - name: authType
+      value: "none"
+    - name: brokers
+      value: "kafka:9092"
+    - name: consumerGroup
+      value: "{appID}"
+    - name: initialOffset
+      value: "oldest"
+    - name: rawPayload
+      value: "true"

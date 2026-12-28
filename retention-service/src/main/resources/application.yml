@@ -42,6 +42,7 @@ management:
         include: health
   endpoint:
     health:
+      validate-group-membership: false
       probes:
         enabled: true
       group:

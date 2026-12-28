@@ -35,6 +35,10 @@ public class ComplaintController {
     @ResponseStatus(HttpStatus.CREATED)
     public Complaint create(@PathVariable @Positive Long customerId,
                             @Valid @RequestBody ComplaintRequest request) {
+        return createForCustomer(customerId, request);
+    }
+
+    Complaint createForCustomer(Long customerId, ComplaintRequest request) {
         Complaint complaint = complaints.save(new Complaint(customerId, request.text()));
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("customerId", customerId);

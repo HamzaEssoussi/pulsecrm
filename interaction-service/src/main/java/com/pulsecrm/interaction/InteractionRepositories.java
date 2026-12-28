@@ -7,8 +7,11 @@ import java.util.Optional;
 
 interface ComplaintRepository extends JpaRepository<Complaint, Long> {
     List<Complaint> findByCustomerIdOrderByCreatedAtDesc(Long customerId);
+    List<Complaint> findAllByOrderByCreatedAtDesc();
+    long countByStatus(String status);
     long countByCustomerIdAndCreatedAtAfter(Long customerId, Instant after);
     Optional<Complaint> findFirstByCustomerIdOrderByCreatedAtDesc(Long customerId);
+    Optional<Complaint> findByIdAndCustomerId(Long id, Long customerId);
 }
 
 interface CallRepository extends JpaRepository<Call, Long> {

@@ -1,0 +1,79 @@
+{
+  "realm": "pulsecrm",
+  "enabled": true,
+  "attributes": {
+    "userProfileUnmanagedAttributePolicy": "ENABLED"
+  },
+  "roles": {
+    "realm": [
+      { "name": "CLIENT", "description": "Client PulseCRM" },
+      { "name": "ADMIN", "description": "Responsable PulseCRM" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "pulsecrm-dashboard",
+      "name": "PulseCRM Dashboard",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "http://localhost:3000/*",
+        "http://localhost/*"
+      ],
+      "webOrigins": [
+        "http://localhost:3000",
+        "http://localhost"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "+"
+      },
+      "protocolMappers": [
+        {
+          "name": "customer_id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "customer_id",
+            "claim.name": "customer_id",
+            "jsonType.label": "long",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "admin",
+      "enabled": true,
+      "email": "admin@pulsecrm.local",
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "pulsecrm-dev", "temporary": false }],
+      "realmRoles": ["ADMIN"]
+    },
+    {
+      "username": "client1",
+      "enabled": true,
+      "email": "client1@pulsecrm.local",
+      "emailVerified": true,
+      "attributes": { "customer_id": ["1"] },
+      "credentials": [{ "type": "password", "value": "pulsecrm-dev", "temporary": false }],
+      "realmRoles": ["CLIENT"]
+    },
+    {
+      "username": "client2",
+      "enabled": true,
+      "email": "client2@pulsecrm.local",
+      "emailVerified": true,
+      "attributes": { "customer_id": ["2"] },
+      "credentials": [{ "type": "password", "value": "pulsecrm-dev", "temporary": false }],
+      "realmRoles": ["CLIENT"]
+    }
+  ]
+}

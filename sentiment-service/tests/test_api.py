@@ -2,7 +2,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 
-client = TestClient(app)
+client = TestClient(app, client=("127.0.0.1", 50000))
 
 
 def test_health() -> None:
@@ -11,17 +11,17 @@ def test_health() -> None:
 
 def test_readiness_reports_unavailable_postgres(monkeypatch) -> None:
     monkeypatch.setattr("app.main._postgres_ready", lambda: False)
-    monkeypatch.setattr("app.main._kafka_ready", lambda: True)
+    monkeypatch.setattr("app.main._dapr_ready", lambda: True)
 
     response = client.get("/ready")
 
     assert response.status_code == 503
-    assert response.json()["checks"] == {"postgres": "DOWN", "kafka": "UP"}
+    assert response.json()["checks"] == {"postgres": "DOWN", "dapr": "UP"}
 
 
 def test_readiness_returns_200_when_dependencies_are_available(monkeypatch) -> None:
     monkeypatch.setattr("app.main._postgres_ready", lambda: True)
-    monkeypatch.setattr("app.main._kafka_ready", lambda: True)
+    monkeypatch.setattr("app.main._dapr_ready", lambda: True)
 
     response = client.get("/ready")
 
@@ -29,14 +29,25 @@ def test_readiness_returns_200_when_dependencies_are_available(monkeypatch) -> N
     assert response.json()["status"] == "UP"
 
 
-def test_readiness_reports_unavailable_kafka(monkeypatch) -> None:
+def test_readiness_reports_unavailable_dapr(monkeypatch) -> None:
     monkeypatch.setattr("app.main._postgres_ready", lambda: True)
-    monkeypatch.setattr("app.main._kafka_ready", lambda: False)
+    monkeypatch.setattr("app.main._dapr_ready", lambda: False)
 
     response = client.get("/ready")
 
     assert response.status_code == 503
-    assert response.json()["checks"] == {"postgres": "UP", "kafka": "DOWN"}
+    assert response.json()["checks"] == {"postgres": "UP", "dapr": "DOWN"}
+
+
+def test_dapr_subscription_endpoint_is_internal() -> None:
+    response = client.get("/dapr/subscribe")
+
+    assert response.status_code == 200
+    assert response.json() == [{
+        "pubsubname": "pubsub",
+        "topic": "customer-events",
+        "route": "/dapr/customer-events",
+    }]
 
 
 def test_french_negative_feedback() -> None:

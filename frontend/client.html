@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PulseCRM — Mon espace</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body hidden data-role="client">
+<header class="top"><b>PulseCRM</b><span class="sp"></span><span id="who"></span><button id="logout">Déconnexion</button></header>
+<div class="app">
+<nav class="side"><a class="on" data-p="home">Accueil</a><a data-p="complaints">Mes réclamations</a><a data-p="notifs">Notifications</a><a data-p="profile">Mon profil</a></nav>
+<main>
+<section id="home" class="pane on">
+<div class="grid">
+<div class="card kpi"><b id="k1">0</b>Réclamations</div><div class="card kpi"><b id="k2">0</b>En cours</div>
+<div class="card kpi"><b id="k3">0</b>Résolues</div><div class="card kpi"><b id="k4">0</b>Notifications</div></div>
+<div class="grid"><div class="card"><h3>Mes réclamations par statut</h3><div id="c-status"></div></div>
+<div class="card"><h3>Nouvelle réclamation</h3><form id="new"><textarea name="text" rows="4" placeholder="Décrivez votre problème…" required></textarea><button>Envoyer</button></form></div></div>
+</section>
+<section id="complaints" class="pane"><div class="split"><div class="card" style="padding:0" id="list"></div><div class="card" id="detail"><p class="muted">Sélectionnez une réclamation.</p></div></div></section>
+<section id="notifs" class="pane"><div class="card" id="nlist"></div></section>
+<section id="profile" class="pane"><div class="card" style="max-width:480px"><h3>Mes informations</h3>
+<form id="prof">Nom<input name="name" required>Téléphone<input name="phone">Adresse<input name="address"><button>Enregistrer</button></form></div></section>
+</main></div>
+<footer class="bot"><span id="msg">Prêt</span><span>Espace client</span></footer>
+<script type="module" src="/auth.js"></script>
+<script type="module">
+import { esc, nav, msg, donut } from "/ui.js";
+const api = (...a) => window.pulseAuth.api(...a), $ = s => document.querySelector(s);
+const day = d => new Date(d).toLocaleString("fr-FR");
+async function load() {
+  const [p, c, n] = await Promise.all([api("/api/me/profile"), api("/api/me/complaints"), api("/api/me/notifications")]);
+  $("#who").textContent = p.name || "";
+  for (const k of ["name", "phone", "address"]) $(`[name="${k}"]`).value = p[k] || "";
+  const by = {}; c.forEach(x => by[x.status] = (by[x.status] || 0) + 1);
+  $("#k1").textContent = c.length; $("#k2").textContent = by.EN_COURS || 0; $("#k3").textContent = by.RESOLUE || 0; $("#k4").textContent = n.length;
+  donut($("#c-status"), by);
+  $("#list").innerHTML = c.map(x => `<div class="row" data-id="${x.id}"><span class="badge">${esc(x.status)}</span> <small class="muted">${day(x.createdAt)}</small><br>${esc(x.text.slice(0, 60))}</div>`).join("") || '<p style="padding:12px">Aucune réclamation.</p>';
+  document.querySelectorAll(".row").forEach(r => r.onclick = () => {
+    const x = c.find(i => String(i.id) === r.dataset.id);
+    document.querySelectorAll(".row").forEach(e => e.classList.remove("on")); r.classList.add("on");
+    $("#detail").innerHTML = `<h3>Réclamation #${x.id}</h3><span class="badge">${esc(x.status)}</span> <small class="muted">${day(x.createdAt)}</small><p>${esc(x.text)}</p>`;
+  });
+  $("#nlist").innerHTML = n.map(x => `<div class="row"><b>${esc(x.type)} — ${esc(x.subject)}</b><p>${esc(x.body)}</p></div>`).join("") || "<p>Aucune notification.</p>";
+}
+nav();
+$("#logout").onclick = () => window.pulseAuth.logout();
+$("#prof").onsubmit = async e => { e.preventDefault(); const f = new FormData(e.currentTarget);
+  try { await api("/api/me/profile", { method: "PUT", body: JSON.stringify({ name: f.get("name"), phone: f.get("phone"), address: f.get("address") }) }); msg("Informations enregistrées."); await load(); } catch (x) { msg(x.message); } };
+$("#new").onsubmit = async e => { e.preventDefault();
+  try { await api("/api/me/complaints", { method: "POST", body: JSON.stringify({ text: new FormData(e.currentTarget).get("text") }) }); e.currentTarget.reset(); msg("Réclamation envoyée."); await load(); } catch (x) { msg(x.message); } };
+window.pulseAuth.ready.then(ok => ok && load()).catch(x => msg(x.message));
+</script>
+</body>
+</html>

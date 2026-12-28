@@ -4,11 +4,12 @@ CRM prédictif qui repère les clients à risque, conserve l'historique de leurs
 
 ## Architecture actuelle
 
-Le projet comprend sept services métier, un frontend, PostgreSQL, Kafka et MailHog. Le dashboard utilise les API REST ; les événements métier circulent par Kafka.
+Le projet comprend sept services métier, un frontend, Keycloak, PostgreSQL, Kafka et MailHog. Le dashboard utilise les API REST protégées par JWT ; les événements métier circulent par Kafka.
 
 | Service | Technologie | Port | Responsabilité |
 |---|---|---:|---|
 | `frontend` | HTML/JavaScript + nginx | 3000 | Dashboard : clients, alertes et frise client |
+| `keycloak` | Keycloak 26.0 | 8180 | Connexion OIDC et émission des JWT |
 | `customer-service` | Spring Boot / Java 21 | 8080 | Profil, abonnement et score client |
 | `interaction-service` | Spring Boot / Java 21 | 8081 | Réclamations, appels, emails, offres et réponses |
 | `retention-service` | Spring Boot / Java 21 | 8083 | Tâches de fidélisation et statuts |
@@ -16,6 +17,7 @@ Le projet comprend sept services métier, un frontend, PostgreSQL, Kafka et Mail
 | `prediction-service` | FastAPI / Groq API | 8000 | Score de churn, catégorie et recommandation d'action |
 | `sentiment-service` | FastAPI / scikit-learn | 8001 | Sentiment des textes en français |
 | `analytics-service` | FastAPI / SQLAlchemy | 8002 | Statistiques à partir des événements métier |
+| `redis` | Redis 7 | 6379 (interne, non publié) | Cache du score et du profil client |
 | `postgres` | PostgreSQL 16 | 5432 | Une base par service persistant |
 | `mailhog` | MailHog | 1025 / 8025 | SMTP local et consultation des emails |
 | `kafka` | Apache Kafka KRaft | 9094 | Transport des événements métier |
@@ -44,9 +46,11 @@ docker compose ps
 ```
 
 Le premier démarrage compile les services Java et peut prendre quelques minutes.
+Renseignez `POSTGRES_PASSWORD` et `REDIS_PASSWORD` dans `.env` avant de démarrer.
 La clé Groq n'est pas incluse : ajoutez votre clé `GROQ_API_KEY` dans `.env` (ne la commitez pas). Le modèle par défaut est `openai/gpt-oss-20b`, modifiable avec `GROQ_MODEL`. Le texte de réclamation et les signaux de profil transmis au modèle sont envoyés à l'API Groq ; les coordonnées client ne le sont pas. Les quotas et limites de l'offre Groq dépendent du compte.
 
 - Dashboard : http://localhost:3000
+- Console Keycloak : http://localhost:8180
 - MailHog : http://localhost:8025
 - Kafka UI : http://localhost:8090
 - Documentation Prediction : http://localhost:8000/docs
@@ -62,6 +66,8 @@ Le contrôle de santé de PostgreSQL crée les bases manquantes même si le volu
 
 ## APIs principales
 
+Les appels du dashboard passent par nginx sur la même origine et utilisent un jeton Bearer. Les APIs Python ne sont pas proxifiées par nginx.
+
 | Méthode | Route | Service |
 |---|---|---|
 | `GET`, `POST` | `/api/customers` | Customer |
@@ -75,6 +81,103 @@ Le contrôle de santé de PostgreSQL crée les bases manquantes même si le volu
 | `POST` | `/sentiment` | Sentiment |
 | `POST` | `/predict` | Prediction |
 | `GET` | `/stats/overview`, `/stats/retention`, `/stats/agents` | Analytics |
+
+## Authentification (étape 12)
+
+Le realm Keycloak `pulsecrm` fournit deux rôles :
+
+| Acteur | Accès |
+|---|---|
+| **CLIENT** | Lit et modifie uniquement son nom, son téléphone et son adresse ; crée et consulte ses réclamations et leur statut ; consulte ses notifications. L'email, le score, le risque, l'offre et les données de sentiment ne sont jamais renvoyés dans son profil. |
+| **ADMIN** | Consulte tous les clients et les scores/risques/sentiments ; consulte et met à jour toutes les réclamations ; consulte/envoie les notifications ; consulte les statistiques et les informations des modèles. |
+
+Flux de connexion : `Navigateur → Keycloak (OIDC Authorization Code + PKCE S256) → JWT → nginx (/api/**) → service Spring (signature, issuer et rôle vérifiés)`.
+
+| Endpoint | Rôle |
+|---|---|
+| `GET /health`, `GET /ready` | Public |
+| `GET, PUT /api/me/profile` | CLIENT |
+| `GET, POST /api/me/complaints`, `GET /api/me/complaints/{id}` | CLIENT |
+| `GET /api/me/notifications` | CLIENT |
+| `GET /api/admin/customers`, `GET /api/admin/customers/{id}/score`, `GET /api/admin/stats`, `GET /api/admin/model-info` | ADMIN |
+| `GET /api/admin/complaints`, `PUT /api/admin/complaints/{id}/status` | ADMIN |
+| `GET, POST /api/admin/notifications` | ADMIN |
+
+Les endpoints internes historiques restent disponibles pour les échanges interservices et ne sont pas routés par nginx.
+
+## Cache Redis (étape 10)
+
+`customer-service` met en cache les profils de contact sous `profile:{customerId}` et les scores, risques et sentiments sous `score:{customerId}`. Le TTL configurable est de 300 secondes par défaut. `GET /api/me/profile` et `GET /api/admin/customers/{id}/score` suivent le modèle cache-aside : Redis d'abord, puis PostgreSQL en cas de miss. La liste admin réutilise également les profils et scores en cache. Un profil est invalidé après sa modification ; le score est invalidé après réception de l'événement existant `CHURN_SCORE_UPDATED`. Les clés incluent toujours l'ID client. Le contrôle d'accès CLIENT/ADMIN est exécuté avant ces lectures.
+
+Variables : `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD` et `CACHE_TTL_SECONDS`. Compose ne publie pas le port Redis ; renseigner `REDIS_PASSWORD` dans `.env`. `/ready` reste indépendant de Redis. Si Redis est arrêté ou inaccessible, le service journalise l'indisponibilité et continue en lisant PostgreSQL. En cas d'état unhealthy ou d'échec d'authentification, vérifier le mot de passe commun dans `.env`, puis `docker compose logs redis`.
+
+Vérifier les hits/misses (PowerShell) :
+
+```powershell
+docker compose logs customer-service | Select-String 'cache (HIT|MISS)'
+```
+
+```bash
+docker compose logs customer-service | grep cache
+```
+
+Limites : seul le profil du client et le score/sentiment utilisés par les routes dashboard du customer-service sont mis en cache. En cas d'indisponibilité Redis au moment d'une invalidation, une ancienne valeur peut persister au plus jusqu'à l'expiration du TTL.
+
+Validation manuelle (avec un jeton ADMIN ; `GET /api/admin/customers` lit les deux caches) :
+
+```powershell
+$adminHeaders = @{ Authorization = "Bearer <jeton-admin>" }
+$clientHeaders = @{ Authorization = "Bearer <jeton-client1>" }
+$customerId = 1
+1..2 | ForEach-Object {
+  Invoke-RestMethod -Headers $adminHeaders "http://localhost:3000/api/admin/customers/$customerId/score"
+}
+docker compose logs customer-service | Select-String "cache (HIT|MISS) customer=$customerId"
+# Après la réclamation, attendre que le score calculé ait changé :
+$before = (Invoke-RestMethod -Headers $adminHeaders http://localhost:3000/api/admin/customers |
+  Where-Object id -eq $customerId).predictionUpdatedAt
+Invoke-RestMethod -Method Post -Headers $clientHeaders -ContentType 'application/json' `
+  -Body '{"text":"Le problème persiste, merci de m'aider"}' http://localhost:3000/api/me/complaints
+$deadline = (Get-Date).AddMinutes(2)
+do {
+  Start-Sleep -Seconds 2
+  $updated = Invoke-RestMethod -Headers $adminHeaders http://localhost:3000/api/admin/customers |
+    Where-Object id -eq $customerId
+} while ($updated.predictionUpdatedAt -eq $before -and (Get-Date) -lt $deadline)
+if ($updated.predictionUpdatedAt -eq $before) { throw 'Aucun nouveau score reçu dans les deux minutes' }
+docker compose logs customer-service | Select-String "cache (HIT|MISS) customer=$customerId"
+docker compose stop redis
+Invoke-RestMethod -Headers $adminHeaders http://localhost:3000/api/admin/customers |
+  Where-Object id -eq $customerId | Select-Object id,churnScore,riskLevel
+```
+
+Comptes de démonstration (mot de passe de développement commun `pulsecrm-dev`) :
+
+| Identifiant | Rôle | `customer_id` |
+|---|---|---:|
+| `admin` | ADMIN | — |
+| `client1` | CLIENT | 1 |
+| `client2` | CLIENT | 2 |
+
+Les IDs 1 et 2 sont les deux premiers clients insérés par les données seed. Pour créer un compte, ouvrir la console http://localhost:8180, sélectionner le realm `pulsecrm`, créer un utilisateur et un mot de passe, lui attribuer le rôle `CLIENT` ou `ADMIN`, puis ajouter l'attribut utilisateur `customer_id` pour un client. Ce claim est la seule source d'identité des routes `/api/me/**`.
+
+Variables ajoutées : `KEYCLOAK_ADMIN`, `KEYCLOAK_ADMIN_PASSWORD`, `JWT_JWK_SET_URI`, `JWT_ISSUER`, `INTERACTION_SERVICE_URL` et `PREDICTION_SERVICE_URL`. L'exemple `.env.example` laisse les secrets vides ; Compose utilise `admin` / `pulsecrm-dev` par défaut uniquement pour le développement local. Remplacez-les avant tout déploiement.
+
+Validation :
+
+```powershell
+docker compose up --build -d
+Invoke-WebRequest http://localhost:3000/health
+Invoke-WebRequest http://localhost:3000/ready
+curl.exe -i http://localhost:3000/api/me/profile
+# Après connexion à client1, copier le jeton via copy(window.pulseAuth.token()) dans la console navigateur :
+$clientToken = '<jeton client1>'
+curl.exe -i -H "Authorization: Bearer $clientToken" http://localhost:3000/api/admin/stats
+```
+
+Dépannage : `401` signifie jeton absent/expiré/invalide ; `403` signifie rôle insuffisant. Si le message signale un issuer invalide, vérifier `JWT_ISSUER=http://localhost:8180/realms/pulsecrm` et `KC_HOSTNAME=http://localhost:8180`. Si `/api/me/**` refuse le compte client, vérifier son rôle `CLIENT` et son attribut `customer_id` dans Keycloak.
+
+Limites : pas d'inscription automatique ; les comptes de démonstration et mots de passe sont réservés au développement ; les manifests `k8s/` seront mis à jour à l'étape ultérieure.
 
 Exemple : ajouter une réclamation. La mise à jour du score et la création éventuelle d'une tâche sont déclenchées automatiquement :
 

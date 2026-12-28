@@ -11,6 +11,7 @@ public class NotificationRecord {
     @Column(unique = true)
     private Long taskId;
     private Long customerId;
+    private String type = "NOTIFICATION";
     @Column(length = 1000)
     private String recipients;
     private String subject;
@@ -32,6 +33,15 @@ public class NotificationRecord {
         this.body = body;
     }
 
+    public NotificationRecord(Long customerId, String type, String subject, String body) {
+        this.customerId = customerId;
+        this.type = type;
+        this.recipients = "";
+        this.subject = subject;
+        this.body = body;
+        this.status = "CREATED";
+    }
+
     public void markSent() {
         status = "SENT";
         sentAt = Instant.now();
@@ -46,6 +56,7 @@ public class NotificationRecord {
     public Long getId() { return id; }
     public Long getTaskId() { return taskId; }
     public Long getCustomerId() { return customerId; }
+    public String getType() { return type; }
     public String getRecipients() { return recipients; }
     public String getSubject() { return subject; }
     public String getBody() { return body; }
